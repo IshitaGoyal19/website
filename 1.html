@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Quick Annotation: Left/Right Category</title>
+<!-- SheetJS for reading/writing Excel -->
+<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; background:#f6f8fb; margin:0; padding:0; color:#111; }
+  .container { max-width:900px; margin:32px auto; background:#fff; border-radius:8px; box-shadow:0 6px 24px rgba(20,20,40,0.08); padding:24px; }
+  h1 { margin:0 0 8px 0; font-size:20px; }
+  .row { display:flex; gap:12px; align-items:center; margin:12px 0; flex-wrap:wrap; }
+  label { font-size:14px; color:#333; margin-right:8px; }
+  input[type="text"], input[type="number"], select { padding:8px 10px; border-radius:6px; border:1px solid #ddd; min-width:160px; }
+  .file-box { border:2px dashed #e2e8f0; padding:16px; border-radius:8px; display:flex; align-items:center; gap:12px; }
+  #startBtn, #downloadBtn, #nextBtn { background:#0b74de; color:white; border:0; padding:10px 16px; border-radius:8px; cursor:pointer; }
+  #downloadBtn { background:#059669; }
+  #startBtn[disabled], #nextBtn[disabled] { opacity:0.6; cursor:not-allowed; }
+  .center-area { margin-top:22px; display:flex; gap:16px; align-items:center; justify-content:space-between; }
+  .side { flex:1; text-align:center; padding:12px 8px; border-radius:8px; background:#f1f5f9; height:140px; display:flex; flex-direction:column; justify-content:center; }
+  .center { flex:1; text-align:center; padding:12px 16px; border-radius:8px; background:#ffffff; border:1px solid #e6eef8; height:240px; display:flex; flex-direction:column; justify-content:center; }
+  .center .word { font-size:48px; font-weight:700; color:#0b74de; }
+  .hint { font-size:13px; color:#475569; margin-top:8px; }
+  .progress { height:10px; background:#e6eef8; border-radius:6px; overflow:hidden; }
+  .progress > span { display:block; height:100%; background:#0b74de; width:0%; }
+  .bottom-row { display:flex; justify-content:space-between; align-items:center; margin-top:18px; gap:12px; }
+  .dont { position:fixed; right:18px; bottom:18px; background:#ef4444; color:white; padding:10px 14px; border-radius:10px; border:0; cursor:pointer; box-shadow:0 8px 20px rgba(235,77,75,0.18); }
+  .small { font-size:13px; color:#374151; }
+  table { width:100%; border-collapse:collapse; margin-top:14px; }
+  td, th { border:1px solid #eef2f7; padding:8px; font-size:13px; }
+</style>
+</head>
+<body>
+  <div class="container">
+    <h1>Annotation Tool — Press <strong>E</strong> for Left, <strong>I</strong> for Right, <strong>Space</strong> for None</h1>
+    <p class="small">Upload an Excel (.xlsx/.xls) or CSV file where the first row contains category headers and following rows contain words for each category (one column per category).</p>
+
+    <div class="row">
+      <div class="file-box">
+        <input id="fileInput" type="file" accept=".xlsx,.xls,.csv" />
+        <div style="flex:1">
+          <div id="fileInfo" class="small">No file selected.</div>
+        </div>
+        <button id="loadBtn">Load</button>
+      </div>
+    </div>
+
+    <div style="border-top:1px dashed #eef2f7; margin-top:12px; padding-top:12px;">
+      <div class="row">
+        <label>User ID</label><input id="userid" type="text" placeholder="participant id" />
+        <label>Age</label><input id="age" type="number" min="1" placeholder="age" />
+        <label>Gender</label>
+        <select id="gender">
+          <option value="">Select</option>
+          <option>Female</option>
+          <option>Male</option>
+          <option>Non-binary</option>
+          <option>Prefer not to say</option>
+        </select>
+        <button id="startBtn" disabled>Start</button>
+      </div>
+    </div>
+
+    <div id="trialArea" style="display:none;">
+      <div class="row">
+        <div style="flex:1;">
+          <div class="progress"><span id="progBar"></span></div>
+        </div>
+        <div style="min-width:140px; text-align:right;">
+          <div id="progressText">0 / 0</div>
+        </div>
+      </div>
+
+      <div class="center-area">
+        <div class="side" id="leftBox"><div id="leftLabel">Left</div><div class="hint">Press <strong>E</strong></div></div>
+
+        <div class="center">
+          <div id="centerWord" class="word">WORD</div>
+          <div id="centerMeta" class="hint">Press E for Left, I for Right, Space for None</div>
+        </div>
+
+        <div class="side" id="rightBox"><div id="rightLabel">Right</div><div class="hint">Press <strong>I</strong></div></div>
+      </div>
+
+      <div class="bottom-row">
+        <div><button id="nextBtn" disabled>Next</button> <button id="downloadBtn" style="display:none;">Download Results</button></div>
+        <div style="text-align:right;">
+          <div id="trialInfo" class="small">Trial 0</div>
+        </div>
+      </div>
+
+      <table id="logTable" style="display:none;">
+        <thead><tr><th>#</th><th>word</th><th>left</th><th>right</th><th>correct</th><th>choice</th><th>correct?</th><th>time</th></tr></thead>
+        <tbody id="logBody"></tbody>
+      </table>
+    </div>
+
+    <button id="dontBtn" class="dont" style="display:none;">Don't want to answer</button>
+  </div>
+
+<script>
+/*
+  Client-side annotation tool:
+  - uses SheetJS (xlsx.full.min.js) to read Excel/CSV and write xlsx download
+  - generates trials: aim to produce up to 4 trials per category, capped at 32 total
+  - keys: E (left), I (right), Space (none)
+  - stores results and allows download
+*/
+
+let workbookData = null;
+let categories = []; // array of header strings
+let wordsByCat = []; // array of arrays
+let trials = []; // array of trial objects
+let results = [];
+let current = 0;
+let totalTrials = 0;
+
+const fileInput = document.getElementById('fileInput');
+const loadBtn = document.getElementById('loadBtn');
+const fileInfo = document.getElementById('fileInfo');
+const startBtn = document.getElementById('startBtn');
+const useridInput = document.getElementById('userid');
+const ageInput = document.getElementById('age');
+const genderInput = document.getElementById('gender');
+const trialArea = document.getElementById('trialArea');
+const leftLabel = document.getElementById('leftLabel');
+const rightLabel = document.getElementById('rightLabel');
+const centerWord = document.getElementById('centerWord');
+const centerMeta = document.getElementById('centerMeta');
+const progBar = document.getElementById('progBar');
+const progressText = document.getElementById('progressText');
+const nextBtn = document.getElementById('nextBtn');
+const downloadBtn = document.getElementById('downloadBtn');
+const dontBtn = document.getElementById('dontBtn');
+const logTable = document.getElementById('logTable');
+const logBody = document.getElementById('logBody');
+const trialInfo = document.getElementById('trialInfo');
+
+loadBtn.addEventListener('click', () => {
+  if (!fileInput.files || !fileInput.files[0]) { alert('Please pick a file first'); return; }
+  const f = fileInput.files[0];
+  fileInfo.textContent = `Selected: ${f.name}`;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    const data = e.target.result;
+    let wb;
+    try {
+      wb = XLSX.read(data, { type: 'binary' });
+    } catch(err) {
+      // maybe CSV
+      wb = XLSX.read(data, { type: 'binary', raw: true });
+    }
+    // take first sheet
+    const firstSheet = wb.Sheets[wb.SheetNames[0]];
+    const csv = XLSX.utils.sheet_to_json(firstSheet, { header:1, blankrows:false });
+    // csv is array of rows (arrays)
+    if (!csv || csv.length === 0) { alert('Empty sheet'); return; }
+    // headers: first non-empty row
+    const headerRow = csv[0].map(h => (h===undefined? '': String(h).trim()));
+    categories = headerRow.filter(h => h !== '');
+    if (categories.length === 0) { alert('No headers found in first row'); return; }
+    // build words by column
+    wordsByCat = categories.map(() => []);
+    for (let r = 1; r < csv.length; r++) {
+      const row = csv[r];
+      for (let c = 0; c < categories.length; c++) {
+        if (!row) continue;
+        const cell = row[c];
+        if (cell !== undefined && String(cell).trim() !== '') {
+          wordsByCat[c].push(String(cell).trim());
+        }
+      }
+    }
+    // If some categories ended empty, that's allowed but warn
+    const emptyCats = wordsByCat.map((arr,i)=>arr.length===0?categories[i]:null).filter(x=>x);
+    if (emptyCats.length) {
+      alert('Warning: following categories have no words and will be skipped/treated as empty: ' + emptyCats.join(', '));
+    }
+    fileInfo.textContent += ` — Loaded ${categories.length} categories`;
+    startBtn.disabled = false;
+    workbookData = csv;
+    console.log('categories', categories, wordsByCat);
+  };
+  reader.readAsBinaryString(f);
+});
+
+// helper random
+function randInt(n) { return Math.floor(Math.random()*n); }
+function sampleWithReplacement(arr) { if (arr.length===0) return null; return arr[randInt(arr.length)]; }
+
+startBtn.addEventListener('click', () => {
+  if (!workbookData) { alert('Load a file first'); return; }
+  const uid = useridInput.value.trim();
+  if (!uid) { alert('Enter user id'); return; }
+  // prepare trials
+  prepareTrials();
+  if (trials.length === 0) { alert('No trials generated. Check your file.'); return; }
+  // show UI
+  trialArea.style.display = 'block';
+  dontBtn.style.display = 'block';
+  nextBtn.disabled = true;
+  downloadBtn.style.display = 'none';
+  logTable.style.display = 'table';
+  current = 0;
+  results = [];
+  totalTrials = trials.length;
+  updateUI();
+  // attach keys
+  document.addEventListener('keydown', keyHandler);
+});
+
+function prepareTrials() {
+  trials = [];
+  // compute target per-category (prefer 4 each)
+  const catCount = categories.length;
+  const targetPerCat = 4;
+  let candidates = [];
+  for (let c = 0; c < catCount; c++) {
+    const words = wordsByCat[c];
+    const pickCount = targetPerCat;
+    for (let i = 0; i < pickCount; i++) {
+      // allow recycling if not enough words
+      const w = words.length ? words[i % words.length] : null;
+      if (w) candidates.push({word:w, correctCat:c});
+    }
+  }
+  // if candidates > 32, trim randomly
+  shuffle(candidates);
+  if (candidates.length > 32) candidates = candidates.slice(0,32);
+  // Now for each candidate, choose a distractor category and decide left/right
+  for (let item of candidates) {
+    const correct = item.correctCat;
+    // choose distractor not equal to correct; if only one category, distractor equals correct (but we will allow none)
+    let distractor = null;
+    if (categories.length > 1) {
+      let tries = 0;
+      do { distractor = randInt(categories.length); tries++; } while (distractor === correct && tries < 50);
+      if (distractor === correct) {
+        distractor = (correct + 1) % categories.length;
+      }
+    } else {
+      distractor = correct;
+    }
+    // randomly place correct on left or right
+    const correctOnLeft = Math.random() < 0.5;
+    const leftCat = correctOnLeft ? correct : distractor;
+    const rightCat = correctOnLeft ? distractor : correct;
+    const correctSide = correctOnLeft ? 'left' : 'right';
+    trials.push({
+      word: item.word,
+      leftCatIndex: leftCat,
+      rightCatIndex: rightCat,
+      correctCatIndex: item.correctCat,
+      correctSide: correctSide
+    });
+  }
+  // If no candidates generated (e.g., categories had no words), as fallback generate from sheet columns scanning:
+  if (trials.length === 0) {
+    for (let c = 0; c < categories.length && trials.length < 32; c++) {
+      const w = sampleWithReplacement(wordsByCat[c]);
+      if (!w) continue;
+      let distractor = (c+1)%categories.length;
+      const correctOnLeft = Math.random() < 0.5;
+      const leftCat = correctOnLeft ? c : distractor;
+      const rightCat = correctOnLeft ? distractor : c;
+      trials.push({word:w,leftCatIndex:leftCat,rightCatIndex:rightCat,correctCatIndex:c,correctSide: correctOnLeft ? 'left' : 'right'});
+    }
+  }
+}
+
+function updateUI() {
+  const t = trials[current];
+  leftLabel.textContent = categories[t.leftCatIndex];
+  rightLabel.textContent = categories[t.rightCatIndex];
+  centerWord.textContent = t.word;
+  centerMeta.textContent = "Press E for Left, I for Right, Space for None";
+  progBar.style.width = ((current)/totalTrials*100) + '%';
+  progressText.textContent = `${current} / ${totalTrials}`;
+  trialInfo.textContent = `Trial ${current+1} of ${totalTrials}`;
+  nextBtn.disabled = true;
+}
+
+nextBtn.addEventListener('click', () => {
+  // just advance to next trial (if user skipped using UI)
+  recordResponse('Skip');
+});
+
+dontBtn.addEventListener('click', () => {
+  recordResponse('DontAnswer');
+});
+
+// key handler
+function keyHandler(e) {
+  if (current >= totalTrials) return;
+  const key = e.key;
+  if (key === 'e' || key === 'E') {
+    recordResponse('Left');
+  } else if (key === 'i' || key === 'I') {
+    recordResponse('Right');
+  } else if (key === ' ') {
+    e.preventDefault();
+    recordResponse('None');
+  }
+}
+
+function recordResponse(choice) {
+  const t = trials[current];
+  const correctCatIdx = t.correctCatIndex;
+  const chosen = choice;
+  // map to category index if Left/Right
+  let chosenCategory = null;
+  if (choice === 'Left') chosenCategory = t.leftCatIndex;
+  else if (choice === 'Right') chosenCategory = t.rightCatIndex;
+  else if (choice === 'None') chosenCategory = null;
+  else if (choice === 'DontAnswer') chosenCategory = null;
+  else if (choice === 'Skip') chosenCategory = null;
+
+  const correct = (chosenCategory === correctCatIdx);
+  const timestamp = new Date().toISOString();
+  const row = {
+    trial: current+1,
+    word: t.word,
+    left_category: categories[t.leftCatIndex],
+    right_category: categories[t.rightCatIndex],
+    correct_category: categories[correctCatIdx],
+    choice: choice,
+    chosen_category: (chosenCategory === null ? '' : categories[chosenCategory]),
+    correct: correct,
+    time: timestamp
+  };
+  results.push(row);
+  // add to log table
+  const tr = document.createElement('tr');
+  tr.innerHTML = `<td>${row.trial}</td><td>${escapeHtml(row.word)}</td><td>${escapeHtml(row.left_category)}</td><td>${escapeHtml(row.right_category)}</td><td>${escapeHtml(row.correct_category)}</td><td>${escapeHtml(row.choice)}</td><td>${row.correct? 'Yes':'No'}</td><td>${row.time}</td>`;
+  logBody.appendChild(tr);
+
+  current++;
+  if (current >= totalTrials) {
+    finishSession();
+  } else {
+    updateUI();
+  }
+}
+
+function finishSession() {
+  progBar.style.width = '100%';
+  progressText.textContent = `${totalTrials} / ${totalTrials}`;
+  centerMeta.textContent = 'Finished. Download results below.';
+  centerWord.textContent = 'Done';
+  leftLabel.textContent = '';
+  rightLabel.textContent = '';
+  nextBtn.disabled = true;
+  document.removeEventListener('keydown', keyHandler);
+  downloadBtn.style.display = 'inline-block';
+  downloadBtn.addEventListener('click', downloadResults);
+  // also enable start to restart
+  startBtn.disabled = false;
+}
+
+function downloadResults() {
+  const uid = useridInput.value.trim();
+  const age = ageInput.value;
+  const gender = genderInput.value;
+  const meta = {
+    user: uid, age: age, gender: gender, date: new Date().toISOString(), total: totalTrials
+  };
+  // prepare worksheet rows
+  const headers = ["trial","word","left_category","right_category","correct_category","choice","chosen_category","correct","time","user","age","gender","date"];
+  const data = [headers];
+  for (const r of results) {
+    data.push([r.trial, r.word, r.left_category, r.right_category, r.correct_category, r.choice, r.chosen_category, r.correct ? '1':'0', r.time, meta.user, meta.age, meta.gender, meta.date]);
+  }
+  const ws = XLSX.utils.aoa_to_sheet(data);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'results');
+  const wbout = XLSX.write(wb, {bookType:'xlsx', type:'array'});
+  const blob = new Blob([wbout], {type:'application/octet-stream'});
+  const fname = `annotation_results_${meta.user || 'anon'}_${(new Date()).toISOString().slice(0,19).replace(/[:T]/g,'-')}.xlsx`;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = fname; document.body.appendChild(a); a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+// utils
+function shuffle(a) {
+  for (let i = a.length-1; i>0; i--) {
+    const j = Math.floor(Math.random()*(i+1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (m)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+</script>
+</body>
+</html>
